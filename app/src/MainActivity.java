@@ -19,6 +19,7 @@ import android.widget.Toast;
 import android.widget.VideoView;
 import android.widget.MediaController;
 import android.widget.GridLayout;
+import android.widget.FrameLayout;
 import java.util.ArrayList;
 import java.util.Locale;
 
@@ -64,56 +65,148 @@ public class MainActivity extends Activity {
     private void addTool(LinearLayout r, String text, Runnable action) { r.addView(button(text, action)); }
 
     private void buildScreen() {
-        LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setBackgroundColor(Color.BLACK);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.BLACK);
+        root.setPadding(0, dp(2), 0, 0);
         setContentView(root);
 
-        LinearLayout top1 = row();
-        addTool(top1, "Import\n.Videos", this::pickVideos);
-        addTool(top1, "Export\n.Videos", () -> info("Export will be enabled in the next editing stage."));
-        Button del = button("Delete", () -> info("Select a clip or frame first.")); del.setBackgroundColor(Color.rgb(225,65,65)); del.setTextColor(Color.WHITE); top1.addView(del);
-        addTool(top1, "On Video\n.Text\n.Videos", () -> info("Text overlay tool"));
-        addTool(top1, "Make By\n.Noise\n.Blur\n.Sharpen", () -> info("Image effects"));
-        addTool(top1, "Edit\n.Color\n.Light", () -> info("Color and light controls"));
-        addTool(top1, "ReDo\nUnDo", () -> info("Undo / Redo"));
-        addTool(top1, "Traks\n.Videos\nVoices\nSubtitles", () -> info("Tracks"));
-        addTool(top1, ".Crop\n.Resize\n.Ratio", () -> info("Crop / Resize / Ratio"));
-        addTool(top1, ".Merge\n.Join", () -> info("Merge / Join"));
-        root.addView(top1);
+        // Two balanced rows keep every top tool readable on narrow phones.
+        String[] topLabels = {
+            "Import\nVideos", "Export\nVideos", "Delete", "On Video\nText", "Make By\nNoise / Blur",
+            "Edit\nColor / Light", "Redo / Undo", "Tracks\nAudio / Subs", "Crop / Resize", "Merge / Join"
+        };
+        Runnable[] topActions = {
+            this::pickVideos,
+            () -> info("Export will be enabled in the next editing stage."),
+            () -> info("Select a clip or frame first."),
+            () -> info("Text overlay tool"),
+            () -> info("Image effects"),
+            () -> info("Color and light controls"),
+            () -> info("Undo / Redo"),
+            () -> info("Tracks"),
+            () -> info("Crop / Resize / Ratio"),
+            () -> info("Merge / Join")
+        };
+        GridLayout topGrid = makeToolGrid(topLabels, topActions, 5, true);
+        root.addView(topGrid, new LinearLayout.LayoutParams(-1, dp(104)));
 
-        LinearLayout center = new LinearLayout(this); center.setOrientation(LinearLayout.HORIZONTAL); center.setLayoutParams(new LinearLayout.LayoutParams(-1, 0, 1.2f));
-        LinearLayout left = new LinearLayout(this); left.setOrientation(LinearLayout.VERTICAL); left.setLayoutParams(new LinearLayout.LayoutParams(dp(68), -1));
-        addSide(left,"REST",()->restartVideo()); addSide(left,"Forward\nPlay",()->seekBy(5000)); addSide(left,"Repeat\nA To B",()->info("Repeat range")); addSide(left,"Back\nPlay",()->seekBy(-5000)); addSide(left,"Next\nVideo",()->playNext()); addSide(left,"Next\nSlide",()->nextFrame()); addSide(left,"Cover\nFrame",()->info("Cover frame")); addSide(left,"Video\nInfo",()->showVideoInfo());
+        // Player gets a dedicated, bounded area between the side controls.
+        LinearLayout center = new LinearLayout(this);
+        center.setOrientation(LinearLayout.HORIZONTAL);
+        center.setGravity(Gravity.CENTER_VERTICAL);
+        root.addView(center, new LinearLayout.LayoutParams(-1, 0, 1.05f));
+
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        left.setLayoutParams(new LinearLayout.LayoutParams(dp(62), -1));
+        addSide(left, "REST", this::restartVideo);
+        addSide(left, "Forward\nPlay", () -> seekBy(5000));
+        addSide(left, "Repeat\nA To B", () -> info("Repeat range"));
+        addSide(left, "Back\nPlay", () -> seekBy(-5000));
+        addSide(left, "Next\nVideo", this::playNext);
+        addSide(left, "Next\nSlide", this::nextFrame);
+        addSide(left, "Cover\nFrame", () -> info("Cover frame"));
+        addSide(left, "Video\nInfo", this::showVideoInfo);
         center.addView(left);
-        player = new VideoView(this); player.setBackgroundColor(Color.rgb(12,20,34));
-        center.addView(player, new LinearLayout.LayoutParams(0, -1, 1f));
+
+        FrameLayout playerFrame = new FrameLayout(this);
+        playerFrame.setBackgroundColor(Color.BLACK);
+        center.addView(playerFrame, new LinearLayout.LayoutParams(0, -1, 1f));
+        player = new VideoView(this);
+        player.setBackgroundColor(Color.BLACK);
+        player.setKeepScreenOn(true);
+        playerFrame.addView(player, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         player.setOnCompletionListener(mp -> playNext());
-        LinearLayout right = new LinearLayout(this); right.setOrientation(LinearLayout.VERTICAL); right.setLayoutParams(new LinearLayout.LayoutParams(dp(94), -1));
-        addSide(right,"Play\nPause",()->togglePlay()); addSide(right,"Speed",()->info("Playback speed control")); addSide(right,"Delete\nOutside Frames",()->info("Select a frame range first.")); addSide(right,"Frame\nDelete",()->deleteSelectedFrame());
-        center.addView(right); root.addView(center);
+        player.setOnErrorListener((mp, what, extra) -> {
+            playing = false;
+            info("This video format is not supported by the device.");
+            return true;
+        });
 
-        LinearLayout controls = row();
-        addTool(controls,".Up\n.Between\n.Down",()->info("Move selected clip"));
-        addTool(controls,"Search 🔎\nBy\nPhoto",()->info("Search by photo"));
-        addTool(controls,".Lines\nNumbers",()->info("Timeline numbering"));
-        addTool(controls,"Time\nLines",()->info("Timeline markers"));
-        addTool(controls,"Select\nAll",()->selectAllFrames());
-        addTool(controls,"Inverse\nSelected",()->inverseFrames());
-        addTool(controls,"Unselect\nAll",()->clearSelection());
-        addTool(controls,"All\nVideos",()->showAllVideos());
-        addTool(controls,"All\nView",()->showAllVideos());
-        root.addView(controls);
+        LinearLayout right = new LinearLayout(this);
+        right.setOrientation(LinearLayout.VERTICAL);
+        right.setLayoutParams(new LinearLayout.LayoutParams(dp(82), -1));
+        addSide(right, "Play\nPause", this::togglePlay);
+        addSide(right, "Speed", () -> info("Playback speed control"));
+        addSide(right, "Delete Outside\nFrames", () -> info("Select a frame range first."));
+        addSide(right, "Frame\nDelete", this::deleteSelectedFrame);
+        center.addView(right);
 
-        status = label("Import videos to begin", 12, Color.WHITE); status.setBackgroundColor(Color.rgb(20,34,57));
+        String[] controlLabels = {
+            "Move\nUp / Down", "Search\nBy Photo", "Line\nNumbers", "Time\nLines", "Select\nAll",
+            "Inverse\nSelected", "Unselect\nAll", "All\nVideos", "All\nView"
+        };
+        Runnable[] controlActions = {
+            () -> info("Move selected clip"),
+            () -> info("Search by photo"),
+            () -> info("Timeline numbering"),
+            () -> info("Timeline markers"),
+            this::selectAllFrames,
+            this::inverseFrames,
+            this::clearSelection,
+            this::showAllVideos,
+            this::showAllVideos
+        };
+        GridLayout controls = makeToolGrid(controlLabels, controlActions, 5, false);
+        root.addView(controls, new LinearLayout.LayoutParams(-1, dp(100)));
+
+        status = label("Import videos to begin", 12, Color.WHITE);
+        status.setSingleLine(true);
+        status.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        status.setBackgroundColor(Color.rgb(20, 34, 57));
         root.addView(status, new LinearLayout.LayoutParams(-1, dp(25)));
-        ScrollView scroller = new ScrollView(this); scroller.setFillViewport(false); scroller.setBackgroundColor(Color.rgb(9,22,44));
-        storyboard = new LinearLayout(this); storyboard.setOrientation(LinearLayout.VERTICAL); scroller.addView(storyboard);
-        root.addView(scroller, new LinearLayout.LayoutParams(-1, 0, 1.35f));
+
+        ScrollView scroller = new ScrollView(this);
+        scroller.setFillViewport(false);
+        scroller.setBackgroundColor(Color.rgb(9, 22, 44));
+        scroller.setVerticalScrollBarEnabled(true);
+        storyboard = new LinearLayout(this);
+        storyboard.setOrientation(LinearLayout.VERTICAL);
+        scroller.addView(storyboard, new ScrollView.LayoutParams(-1, -2));
+        root.addView(scroller, new LinearLayout.LayoutParams(-1, 0, 1.2f));
         rebuildStoryboard();
+    }
+
+    private GridLayout makeToolGrid(String[] labels, Runnable[] actions, int columns, boolean top) {
+        GridLayout grid = new GridLayout(this);
+        grid.setColumnCount(columns);
+        grid.setRowCount((labels.length + columns - 1) / columns);
+        grid.setUseDefaultMargins(false);
+        for (int i = 0; i < labels.length; i++) {
+            final int index = i;
+            Button b = new Button(this);
+            b.setText(labels[i]);
+            b.setTextSize(top ? 11 : 12);
+            b.setAllCaps(false);
+            b.setGravity(Gravity.CENTER);
+            b.setIncludeFontPadding(false);
+            b.setTextColor(Color.rgb(166, 100, 35));
+            b.setBackgroundColor(Color.rgb(245, 244, 239));
+            b.setPadding(dp(2), dp(2), dp(2), dp(2));
+            b.setMinHeight(0);
+            b.setMinimumHeight(0);
+            if (top && i == 2) {
+                b.setBackgroundColor(Color.rgb(225, 65, 65));
+                b.setTextColor(Color.WHITE);
+            }
+            GridLayout.LayoutParams lp = new GridLayout.LayoutParams(
+                GridLayout.spec(i / columns, 1f), GridLayout.spec(i % columns, 1f));
+            lp.width = 0;
+            lp.height = 0;
+            lp.setMargins(dp(1), dp(1), dp(1), dp(1));
+            lp.rowSpec = GridLayout.spec(i / columns, 1f);
+            lp.columnSpec = GridLayout.spec(i % columns, 1f);
+            b.setLayoutParams(lp);
+            b.setOnClickListener(v -> actions[index].run());
+            grid.addView(b);
+        }
+        return grid;
     }
 
     private void addSide(LinearLayout parent, String text, Runnable action) {
         Button b = new Button(this); b.setText(text); b.setTextSize(13); b.setAllCaps(false); b.setTextColor(Color.rgb(155,91,35));
-        b.setBackgroundColor(Color.rgb(244,243,238)); b.setPadding(1,0,1,0); b.setMinHeight(dp(45));
+        b.setBackgroundColor(Color.rgb(244,243,238)); b.setPadding(dp(1),dp(1),dp(1),dp(1)); b.setMinHeight(0); b.setMinimumHeight(0); b.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, 0, 1f); p.setMargins(dp(1),dp(1),dp(1),dp(1)); parent.addView(b,p); b.setOnClickListener(v -> action.run());
     }
 
@@ -141,7 +234,19 @@ public class MainActivity extends Activity {
         try (Cursor c=getContentResolver().query(uri,null,null,null,null)) { if(c!=null && c.moveToFirst()) { int ix=c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME); if(ix>=0) name=c.getString(ix); } } catch(Exception ignored) {}
         return name == null ? "Video" : name;
     }
-    private void playCurrent() { if(videos.isEmpty()) return; player.setVideoURI(videos.get(currentVideo)); player.setOnPreparedListener(mp -> { mp.setLooping(false); player.start(); playing=true; updateStatus(); }); }
+    private void playCurrent() {
+        if (videos.isEmpty() || player == null) return;
+        playing = false;
+        player.setOnPreparedListener(mp -> {
+            mp.setLooping(false);
+            player.seekTo(1);
+            player.start();
+            playing = true;
+            updateStatus();
+        });
+        player.setVideoURI(videos.get(currentVideo));
+        updateStatus();
+    }
     private void togglePlay() { if(videos.isEmpty()) { pickVideos(); return; } if(player.isPlaying()) { player.pause(); playing=false; } else { if(player.getDuration()<=0) playCurrent(); else player.start(); playing=true; } updateStatus(); }
     private void playNext() { if(videos.isEmpty()) return; currentVideo=(currentVideo+1)%videos.size(); playCurrent(); }
     private void restartVideo() { if(!videos.isEmpty()) { player.seekTo(0); player.start(); playing=true; } }
@@ -167,4 +272,5 @@ public class MainActivity extends Activity {
     private void clearSelection(){ selectedFrame=-1; rebuildStoryboard(); }
     private void deleteSelectedFrame(){ if(selectedFrame>=0){ selectedFrame=-1; rebuildStoryboard(); info("Frame removed from selection (source video unchanged)."); } else info("Select a frame first."); }
     private void nextFrame(){ if(selectedFrame<0) selectedFrame=0; else selectedFrame++; rebuildStoryboard(); }
-}
+                                                            }
+        
