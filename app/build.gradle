@@ -1,0 +1,20 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'com.vtwfast.editor'
+    compileSdk 35
+    sourceSets {
+        main {
+            java.srcDirs = ['src']
+            manifest.srcFile 'src/AndroidManifest.xml'
+            res.srcDirs = []
+        }
+    }
+    defaultConfig {
+        applicationId 'com.vtwfast.editor'
+        minSdk 23
+        targetSdk 28
+        versionCode 1
+        versionName '1.0'
+    }
+}
