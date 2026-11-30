@@ -388,4 +388,4 @@ public class MainActivity extends Activity {
         super.onDestroy();
         thumbnailExecutor.shutdownNow();
     }
-}
+    }
