@@ -1,391 +1,435 @@
-001 | package com.vtwfast.editor;
-002 | 
-003 | import android.app.Activity;
-004 | import android.app.AlertDialog;
-005 | import android.content.Intent;
-006 | import android.database.Cursor;
-007 | import android.graphics.Bitmap;
-008 | import android.graphics.Color;
-009 | import android.media.MediaMetadataRetriever;
-010 | import android.media.MediaPlayer;
-011 | import android.net.Uri;
-012 | import android.os.Bundle;
-013 | import android.os.Handler;
-014 | import android.os.Looper;
-015 | import android.provider.OpenableColumns;
-016 | import android.text.TextUtils;
-017 | import android.view.Gravity;
-018 | import android.view.View;
-019 | import android.view.ViewGroup;
-020 | import android.widget.Button;
-021 | import android.widget.FrameLayout;
-022 | import android.widget.GridLayout;
-023 | import android.widget.ImageView;
-024 | import android.widget.LinearLayout;
-025 | import android.widget.ScrollView;
-026 | import android.widget.TextView;
-027 | import android.widget.Toast;
-028 | import android.widget.VideoView;
-029 | import java.util.ArrayList;
-030 | import java.util.HashSet;
-031 | import java.util.Locale;
-032 | import java.util.Set;
-033 | import java.util.concurrent.ExecutorService;
-034 | import java.util.concurrent.Executors;
-035 | 
-036 | public class MainActivity extends Activity {
-037 |     private static final int PICK_VIDEOS = 41;
-038 |     private static final int COLUMNS = 5;
-039 |     private final ArrayList<Uri> videos = new ArrayList<>();
-040 |     private final ArrayList<String> videoNames = new ArrayList<>();
-041 |     private final ArrayList<Long> videoDurations = new ArrayList<>();
-042 |     private final ArrayList<FrameItem> frames = new ArrayList<>();
-043 |     private final ArrayList<Bitmap> thumbnailCache = new ArrayList<>();
-044 |     private final Set<Integer> pendingThumbnails = new HashSet<>();
-045 |     private final Set<Integer> selectedFrames = new HashSet<>();
-046 |     private final ExecutorService thumbnailExecutor = Executors.newSingleThreadExecutor();
-047 |     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-048 |     private VideoView player;
-049 |     private TextView status;
-050 |     private LinearLayout storyboard;
-051 |     private ScrollView storyboardScroll;
-052 |     private int currentVideo = 0;
-053 |     private int currentFrame = -1;
-054 |     private boolean prepared = false;
-055 |     private boolean playing = false;
-056 | 
-057 |     private static class FrameItem {
-058 |         int videoIndex;
-059 |         long timeMs;
-060 |         FrameItem(int videoIndex, long timeMs) { this.videoIndex = videoIndex; this.timeMs = timeMs; }
-061 |     }
-062 | 
-063 |     private int dp(float v) { return (int)(v * getResources().getDisplayMetrics().density + 0.5f); }
-064 | 
-065 |     @Override public void onCreate(Bundle state) {
-066 |         super.onCreate(state);
-067 |         getWindow().getDecorView().setSystemUiVisibility(0);
-068 |         buildScreen();
-069 |     }
-070 | 
-071 |     private TextView text(String value, int size, int color) {
-072 |         TextView t = new TextView(this);
-073 |         t.setText(value); t.setTextSize(size); t.setTextColor(color);
-074 |         t.setGravity(Gravity.CENTER); t.setPadding(dp(2), dp(2), dp(2), dp(2));
-075 |         return t;
-076 |     }
-077 | 
-078 |     private Button makeButton(String title, Runnable action, boolean danger) {
-079 |         Button b = new Button(this);
-080 |         b.setText(title); b.setTextSize(11); b.setAllCaps(false); b.setGravity(Gravity.CENTER);
-081 |         b.setIncludeFontPadding(false); b.setSingleLine(false); b.setMaxLines(3);
-082 |         b.setTextColor(danger ? Color.WHITE : Color.rgb(166, 91, 27));
-083 |         b.setBackgroundColor(danger ? Color.rgb(225, 62, 62) : Color.rgb(245, 244, 239));
-084 |         b.setPadding(dp(1), dp(1), dp(1), dp(1));
-085 |         b.setMinHeight(0); b.setMinimumHeight(0);
-086 |         b.setOnClickListener(v -> action.run());
-087 |         return b;
-088 |     }
-089 | 
-090 |     private LinearLayout.LayoutParams cellParams(int height) {
-091 |         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(height), 1f);
-092 |         p.setMargins(dp(1), dp(1), dp(1), dp(1));
-093 |         return p;
-094 |     }
-095 | 
-096 |     private void buildScreen() {
-097 |         LinearLayout root = new LinearLayout(this);
-098 |         root.setOrientation(LinearLayout.VERTICAL);
-099 |         root.setBackgroundColor(Color.BLACK);
-100 |         root.setPadding(0, dp(1), 0, 0);
-101 |         setContentView(root);
-102 | 
-103 |         // Keep the original reference layout: one compact top strip.
-104 |         String[] top = {"Import\nVideos", "Export\nVideos", "Delete", "On Video\nText", "Make By\nNoise / Blur", "Edit\nColor / Light", "ReDo\nUnDo", "Tracks\nVideos / Voices", "Crop\nResize / Ratio", "Merge\nJoin"};
-105 |         Runnable[] topActions = {this::pickVideos, () -> info("Export is not implemented yet."), () -> info("Select a video or frame first."), () -> info("Video text tool"), () -> info("Noise / Blur tool"), () -> info("Color / Light tool"), () -> info("Undo / Redo"), () -> info("Tracks"), () -> info("Crop / Resize / Ratio"), () -> info("Merge / Join")};
-106 |         GridLayout topGrid = createGrid(top, topActions, 10, 50, true);
-107 |         root.addView(topGrid, new LinearLayout.LayoutParams(-1, dp(50)));
-108 | 
-109 |         // Side controls and player share one bounded row; player cannot slide below storyboard.
-110 |         LinearLayout middle = new LinearLayout(this);
-111 |         middle.setOrientation(LinearLayout.HORIZONTAL);
-112 |         middle.setGravity(Gravity.CENTER_VERTICAL);
-113 |         root.addView(middle, new LinearLayout.LayoutParams(-1, 0, 1.0f));
-114 | 
-115 |         GridLayout left = new GridLayout(this);
-116 |         left.setColumnCount(2); left.setRowCount(4); left.setUseDefaultMargins(false);
-117 |         String[] leftLabels = {"REST", "Forward\nPlay", "Repeat\nA To B", "Back\nPlay", "Next\nVideo", "Next\nSlide", "Cover\nFrame", "Video\nInfo"};
-118 |         Runnable[] leftActions = {this::restartVideo, () -> seekBy(5000), () -> info("Repeat A to B"), () -> seekBy(-5000), this::playNext, this::nextFrame, () -> info("Cover frame"), this::showVideoInfo};
-119 |         addGridButtons(left, leftLabels, leftActions, 2, 4, 12);
-120 |         middle.addView(left, new LinearLayout.LayoutParams(dp(92), -1));
-121 | 
-122 |         FrameLayout playerFrame = new FrameLayout(this);
-123 |         playerFrame.setBackgroundColor(Color.BLACK);
-124 |         middle.addView(playerFrame, new LinearLayout.LayoutParams(0, -1, 1f));
-125 |         player = new VideoView(this);
-126 |         player.setBackgroundColor(Color.BLACK);
-127 |         player.setKeepScreenOn(true);
-128 |         FrameLayout.LayoutParams videoParams = new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER);
-129 |         playerFrame.addView(player, videoParams);
-130 |         player.setOnPreparedListener(mp -> {
-131 |             prepared = true;
-132 |             try { mp.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT); } catch (Exception ignored) {}
-133 |             mp.setLooping(false);
-134 |             player.start();
-135 |             playing = true;
-136 |             updateStatus();
-137 |         });
-138 |         player.setOnCompletionListener(mp -> playNext());
-139 |         player.setOnErrorListener((mp, what, extra) -> {
-140 |             prepared = false; playing = false;
-141 |             info("Could not display this video. Try a format supported by this Android device.");
-142 |             return true;
-143 |         });
-144 | 
-145 |         LinearLayout right = new LinearLayout(this);
-146 |         right.setOrientation(LinearLayout.VERTICAL);
-147 |         middle.addView(right, new LinearLayout.LayoutParams(dp(92), -1));
-148 |         addSide(right, "Play\nPause", this::togglePlay);
-149 |         addSide(right, "Speed", () -> info("Speed control"));
-150 |         addSide(right, "Delete\nOutside Frames", () -> info("Select a frame range first."));
-151 |         addSide(right, "Frame\nDelete", this::deleteSelectedFrames);
-152 | 
-153 |         // Original single-row storyboard controls.
-154 |         String[] controls = {"Up\nBetween\nDown", "Search By\nPhoto", "Lines\nNumbers", "Time\nLines", "Select\nAll", "Inverse\nSelected", "Unselect\nAll", "All\nVideos", "All\nView"};
-155 |         Runnable[] controlActions = {() -> info("Move selected frames"), () -> info("Search by photo"), () -> info("Line numbers"), () -> info("Time lines"), this::selectAllFrames, this::inverseSelection, this::clearSelection, this::showAllVideos, this::showAllVideos};
-156 |         GridLayout controlGrid = createGrid(controls, controlActions, 9, 40, false);
-157 |         root.addView(controlGrid, new LinearLayout.LayoutParams(-1, dp(40)));
-158 | 
-159 |         storyboardScroll = new ScrollView(this);
-160 |         storyboardScroll.setFillViewport(false);
-161 |         storyboardScroll.setBackgroundColor(Color.rgb(8, 21, 42));
-162 |         storyboardScroll.setVerticalScrollBarEnabled(true);
-163 |         storyboard = new LinearLayout(this); storyboard.setOrientation(LinearLayout.VERTICAL);
-164 |         storyboardScroll.addView(storyboard, new ScrollView.LayoutParams(-1, -2));
-165 |         root.addView(storyboardScroll, new LinearLayout.LayoutParams(-1, 0, 3.0f));
-166 |         rebuildStoryboard();
-167 |     }
-168 | 
-169 |     private GridLayout createGrid(String[] labels, Runnable[] actions, int columns, int height, boolean top) {
-170 |         GridLayout grid = new GridLayout(this);
-171 |         grid.setColumnCount(columns); grid.setRowCount(1); grid.setUseDefaultMargins(false);
-172 |         addGridButtons(grid, labels, actions, columns, 1, top ? 11 : 11);
-173 |         return grid;
-174 |     }
-175 | 
-176 |     private void addGridButtons(GridLayout grid, String[] labels, Runnable[] actions, int columns, int rows, int size) {
-177 |         for (int i = 0; i < labels.length; i++) {
-178 |             final int index = i;
-179 |             Button b = makeButton(labels[i], actions[i], grid.getColumnCount() == 10 && i == 2);
-180 |             b.setTextSize(size);
-181 |             GridLayout.LayoutParams lp = new GridLayout.LayoutParams(GridLayout.spec(i / columns, 1f), GridLayout.spec(i % columns, 1f));
-182 |             lp.width = 0; lp.height = 0;
-183 |             lp.setMargins(dp(1), dp(1), dp(1), dp(1));
-184 |             b.setLayoutParams(lp);
-185 |             grid.addView(b);
-186 |         }
-187 |     }
-188 | 
-189 |     private void addSide(LinearLayout parent, String title, Runnable action) {
-190 |         Button b = makeButton(title, action, false);
-191 |         b.setTextSize(14);
-192 |         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, 0, 1f);
-193 |         p.setMargins(dp(1), dp(1), dp(1), dp(1));
-194 |         parent.addView(b, p);
-195 |     }
-196 | 
-197 |     private void pickVideos() {
-198 |         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-199 |         i.setType("video/*"); i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-200 |         i.addCategory(Intent.CATEGORY_OPENABLE);
-201 |         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-202 |         startActivityForResult(i, PICK_VIDEOS);
-203 |     }
-204 | 
-205 |     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-206 |         super.onActivityResult(requestCode, resultCode, data);
-207 |         if (requestCode != PICK_VIDEOS || resultCode != RESULT_OK || data == null) return;
-208 |         videos.clear(); videoNames.clear(); videoDurations.clear(); selectedFrames.clear(); currentFrame = -1;
-209 |         if (data.getClipData() != null) {
-210 |             for (int n = 0; n < data.getClipData().getItemCount(); n++) addVideo(data.getClipData().getItemAt(n).getUri(), data.getFlags());
-211 |         } else if (data.getData() != null) addVideo(data.getData(), data.getFlags());
-212 |         if (!videos.isEmpty()) {
-213 |             currentVideo = 0;
-214 |             buildFrameList();
-215 |             playCurrent();
-216 |             rebuildStoryboard();
-217 |             updateStatus();
-218 |         }
-219 |     }
-220 | 
-221 |     private void addVideo(Uri uri, int flags) {
-222 |         try { getContentResolver().takePersistableUriPermission(uri, flags & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION)); } catch (Exception ignored) {}
-223 |         videos.add(uri); videoNames.add(queryName(uri));
-224 |         long duration = 0;
-225 |         MediaMetadataRetriever retriever = new MediaMetadataRetriever();
-226 |         try { retriever.setDataSource(this, uri); String d = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION); if (d != null) duration = Long.parseLong(d); }
-227 |         catch (Exception ignored) {} finally { try { retriever.release(); } catch (Exception ignored) {} }
-228 |         videoDurations.add(Math.max(1000L, duration));
-229 |     }
-230 | 
-231 |     private String queryName(Uri uri) {
-232 |         String name = uri.getLastPathSegment();
-233 |         try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
-234 |             if (c != null && c.moveToFirst()) { int ix = c.getColumnIndex(OpenableColumns.DISPLAY_NAME); if (ix >= 0) name = c.getString(ix); }
-235 |         } catch (Exception ignored) {}
-236 |         return name == null ? "Video" : name;
-237 |     }
-238 | 
-239 |     private void buildFrameList() {
-240 |         frames.clear();
-241 |         if (videos.isEmpty()) return;
-242 |         thumbnailCache.clear(); pendingThumbnails.clear();
-243 |         for (int v = 0; v < videos.size(); v++) {
-244 |             long duration = videoDurations.get(v);
-245 |             int perVideo = Math.max(12, 120 / videos.size());
-246 |             for (int f = 0; f < perVideo; f++) {
-247 |                 long time = Math.min(Math.max(0, duration - 250), (duration * f) / perVideo);
-248 |                 frames.add(new FrameItem(v, time));
-249 |                 thumbnailCache.add(null);
-250 |             }
-251 |         }
-252 |     }
-253 | 
-254 |     private void playCurrent() { playCurrentAt(0); }
-255 | 
-256 |     private void playCurrentAt(long seekTimeMs) {
-257 |         if (videos.isEmpty() || player == null) return;
-258 |         prepared = false; playing = false;
-259 |         try { player.stopPlayback(); } catch (Exception ignored) {}
-260 |         player.setOnPreparedListener(mp -> {
-261 |             prepared = true;
-262 |             try { mp.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT); } catch (Exception ignored) {}
-263 |             mp.setLooping(false);
-264 |             if (seekTimeMs > 0) player.seekTo((int) seekTimeMs);
-265 |             player.start(); playing = true; updateStatus();
-266 |         });
-267 |         player.setVideoURI(videos.get(currentVideo));
-268 |         updateStatus();
-269 |     }
-270 | 
-271 |     private void togglePlay() {
-272 |         if (videos.isEmpty()) { pickVideos(); return; }
-273 |         if (!prepared) { playCurrent(); return; }
-274 |         if (player.isPlaying()) { player.pause(); playing = false; }
-275 |         else { player.start(); playing = true; }
-276 |         updateStatus();
-277 |     }
-278 | 
-279 |     private void playNext() {
-280 |         if (videos.isEmpty()) return;
-281 |         currentVideo = (currentVideo + 1) % videos.size();
-282 |         playCurrent();
-283 |     }
-284 | 
-285 |     private void restartVideo() { if (prepared) { player.seekTo(0); player.start(); playing = true; } }
-286 |     private void seekBy(int millis) { if (prepared) player.seekTo(Math.max(0, player.getCurrentPosition() + millis)); }
-287 |     private void info(String message) { Toast.makeText(this, message, Toast.LENGTH_SHORT).show(); }
-288 |     private void updateStatus() {
-289 |         if (status == null) return;
-290 |         status.setText(videos.isEmpty() ? "Import videos to begin" : String.format(Locale.US, "%d / %d  •  %s", currentVideo + 1, videos.size(), videoNames.get(currentVideo)));
-291 |     }
-292 |     private void showVideoInfo() { if (!videos.isEmpty()) info(videoNames.get(currentVideo)); }
-293 |     private void showAllVideos() {
-294 |         if (videos.isEmpty()) return;
-295 |         StringBuilder list = new StringBuilder();
-296 |         for (int i = 0; i < videoNames.size(); i++) list.append(i + 1).append(". ").append(videoNames.get(i)).append('\n');
-297 |         new AlertDialog.Builder(this).setTitle("Videos").setMessage(list.toString()).setPositiveButton("OK", null).show();
-298 |     }
-299 | 
-300 |     private void rebuildStoryboard() {
-301 |         if (storyboard == null) return;
-302 |         storyboard.removeAllViews();
-303 |         if (videos.isEmpty()) {
-304 |             for (int base = 0; base < 40; base += COLUMNS) addPlaceholderRow(base);
-305 |             return;
-306 |         }
-307 |         for (int base = 0; base < frames.size(); base += COLUMNS) {
-308 |             LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
-309 |             for (int j = 0; j < COLUMNS && base + j < frames.size(); j++) {
-310 |                 final int index = base + j;
-311 |                 FrameLayout tile = new FrameLayout(this);
-312 |                 tile.setBackgroundColor(selectedFrames.contains(index) ? Color.rgb(50, 80, 119) : Color.rgb(18, 39, 70));
-313 |                 ImageView image = new ImageView(this); image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-314 |                 tile.addView(image, new FrameLayout.LayoutParams(-1, -1));
-315 |                 TextView number = text(String.valueOf(index + 1), 11, Color.WHITE);
-316 |                 number.setGravity(Gravity.BOTTOM | Gravity.LEFT);
-317 |                 number.setBackgroundColor(Color.argb(110, 0, 0, 0));
-318 |                 FrameLayout.LayoutParams numberParams = new FrameLayout.LayoutParams(dp(30), dp(20), Gravity.BOTTOM | Gravity.LEFT);
-319 |                 tile.addView(number, numberParams);
-320 |                 LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(70), 1f);
-321 |                 p.setMargins(dp(1), dp(1), dp(1), dp(1)); row.addView(tile, p);
-322 |                 tile.setOnClickListener(v -> selectFrame(index));
-323 |                 loadThumbnail(index, image, number);
-324 |             }
-325 |             storyboard.addView(row);
-326 |         }
-327 |     }
-328 | 
-329 |     private void addPlaceholderRow(int base) {
-330 |         LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
-331 |         for (int j = 0; j < COLUMNS && base + j < 40; j++) {
-332 |             TextView tile = text("▶\n" + (base + j + 1), 20, Color.rgb(164, 190, 226));
-333 |             tile.setBackgroundColor(Color.rgb(18, 39, 70));
-334 |             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(70), 1f);
-335 |             p.setMargins(dp(1), dp(1), dp(1), dp(1)); row.addView(tile, p);
-336 |         }
-337 |         storyboard.addView(row);
-338 |     }
-339 | 
-340 |     private void loadThumbnail(int index, ImageView target, TextView fallback) {
-341 |         Bitmap cached = thumbnailCache.get(index);
-342 |         if (cached != null) { target.setImageBitmap(cached); fallback.setVisibility(View.GONE); return; }
-343 |         if (pendingThumbnails.contains(index)) return;
-344 |         pendingThumbnails.add(index);
-345 |         FrameItem frame = frames.get(index);
-346 |         Uri uri = videos.get(frame.videoIndex);
-347 |         thumbnailExecutor.execute(() -> {
-348 |             Bitmap bitmap = null;
-349 |             MediaMetadataRetriever retriever = new MediaMetadataRetriever();
-350 |             try { retriever.setDataSource(this, uri); bitmap = retriever.getFrameAtTime(frame.timeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC); }
-351 |             catch (Exception ignored) {} finally { try { retriever.release(); } catch (Exception ignored) {} }
-352 |             final Bitmap result = bitmap;
-353 |             mainHandler.post(() -> {
-354 |                 pendingThumbnails.remove(index);
-355 |                 if (result != null) thumbnailCache.set(index, result);
-356 |                 if (result != null && target.getParent() != null) { target.setImageBitmap(result); fallback.setVisibility(View.GONE); }
-357 |             });
-358 |         });
-359 |     }
-360 | 
-361 |     private void selectFrame(int index) {
-362 |         if (index < 0 || index >= frames.size()) return;
-363 |         currentFrame = index;
-364 |         if (selectedFrames.contains(index)) selectedFrames.remove(index); else selectedFrames.add(index);
-365 |         FrameItem frame = frames.get(index);
-366 |         currentVideo = frame.videoIndex;
-367 |         playCurrentAt(frame.timeMs);
-368 |         rebuildStoryboard();
-369 |         updateStatus();
-370 |     }
-371 | 
-372 |     private void selectAllFrames() { selectedFrames.clear(); for (int i = 0; i < frames.size(); i++) selectedFrames.add(i); rebuildStoryboard(); }
-373 |     private void inverseSelection() { for (int i = 0; i < frames.size(); i++) { if (!selectedFrames.contains(i)) selectedFrames.add(i); else selectedFrames.remove(i); } rebuildStoryboard(); }
-374 |     private void clearSelection() { selectedFrames.clear(); rebuildStoryboard(); }
-375 |     private void deleteSelectedFrames() {
-376 |         if (selectedFrames.isEmpty()) { info("Select one or more frames first."); return; }
-377 |         info("Selected storyboard frames cleared. Original video files are unchanged.");
-378 |         selectedFrames.clear(); currentFrame = -1; rebuildStoryboard();
-379 |     }
-380 |     private void nextFrame() {
-381 |         if (frames.isEmpty()) return;
-382 |         int next = currentFrame < 0 ? 0 : (currentFrame + 1) % frames.size();
-383 |         selectFrame(next);
-384 |         if (storyboardScroll != null) storyboardScroll.post(() -> storyboardScroll.smoothScrollTo(0, Math.max(0, (next / COLUMNS) * dp(70))));
-385 |     }
-386 | 
-387 |     @Override protected void onDestroy() {
-388 |         super.onDestroy();
-389 |         thumbnailExecutor.shutdownNow();
-390 |     }
-391 |     }
+package com.vtwfast.editor;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.database.Cursor;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Bundle;
+import android.provider.OpenableColumns;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.GridLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.VideoView;
+import android.widget.Toast;
+import android.media.MediaPlayer;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Locale;
+
+public class MainActivity extends Activity {
+    private static final int PICK_VIDEOS = 41;
+    private static final int STORYBOARD_COLUMNS = 5;
+    private static final int INITIAL_FRAME_COUNT = 120;
+
+    private final ArrayList<Uri> videos = new ArrayList<>();
+    private final ArrayList<String> videoNames = new ArrayList<>();
+    private final HashSet<Integer> selectedFrames = new HashSet<>();
+
+    private VideoView player;
+    private TextView status;
+    private GridLayout storyboardGrid;
+    private ScrollView storyboardScroll;
+    private int currentVideo = 0;
+    private int totalFrames = INITIAL_FRAME_COUNT;
+    private int rangeStart = -1;
+
+    private int dp(float value) {
+        return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    @Override
+    public void onCreate(Bundle state) {
+        super.onCreate(state);
+        getWindow().getDecorView().setSystemUiVisibility(0);
+        buildScreen();
+    }
+
+    private GradientDrawable shape(int color, int strokeColor) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setColor(color);
+        drawable.setStroke(dp(1), strokeColor);
+        drawable.setCornerRadius(dp(1));
+        return drawable;
+    }
+
+    private LinearLayout row() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.HORIZONTAL);
+        layout.setGravity(Gravity.CENTER);
+        return layout;
+    }
+
+    private Button makeButton(String text, Runnable action, boolean side) {
+        Button button = new Button(this);
+        button.setText(text);
+        button.setTextSize(side ? 12 : 10);
+        button.setAllCaps(false);
+        button.setIncludeFontPadding(true);
+        button.setGravity(Gravity.CENTER);
+        button.setTextColor(Color.rgb(166, 100, 35));
+        button.setBackground(shape(Color.rgb(246, 245, 240), Color.BLACK));
+        button.setPadding(dp(1), 0, dp(1), 0);
+        button.setMinHeight(0);
+        button.setMinimumHeight(0);
+        button.setOnClickListener(view -> action.run());
+        return button;
+    }
+
+    private void addTopButton(LinearLayout parent, String text, Runnable action) {
+        Button button = makeButton(text, action, false);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(59), 1f);
+        params.setMargins(dp(1), dp(1), dp(1), dp(1));
+        parent.addView(button, params);
+    }
+
+    private void addControlButton(LinearLayout parent, String text, Runnable action) {
+        Button button = makeButton(text, action, false);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(47), 1f);
+        params.setMargins(dp(1), dp(1), dp(1), dp(1));
+        parent.addView(button, params);
+    }
+
+    private void addSideButton(LinearLayout parent, String text, Runnable action, float weight) {
+        Button button = makeButton(text, action, true);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, weight);
+        params.setMargins(dp(1), dp(1), dp(1), dp(1));
+        parent.addView(button, params);
+    }
+
+    private void buildScreen() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.BLACK);
+        setContentView(root);
+
+        LinearLayout top = row();
+        addTopButton(top, "Import\n.Videos", this::pickVideos);
+        addTopButton(top, "Export\n.Videos", () -> info("Export will be added in the export stage."));
+        Button delete = makeButton("Delete", () -> info("Select a clip or frame first."), false);
+        delete.setTextColor(Color.WHITE);
+        delete.setBackground(shape(Color.rgb(225, 65, 65), Color.BLACK));
+        top.addView(delete, new LinearLayout.LayoutParams(0, dp(59), 1f));
+        addTopButton(top, "On Video\n.Text\n.Videos", () -> info("On-video text"));
+        addTopButton(top, "Make By\n.Noise\n.Blur\n.Sharpen", () -> info("Noise, blur and sharpen"));
+        addTopButton(top, "Edit\n.Color\n.Light", () -> info("Color and light"));
+        addTopButton(top, "ReDo\nUnDo", () -> info("Undo / redo"));
+        addTopButton(top, "Traks\n.Videos\nVoices\nSubtitles", () -> info("Video, voice and subtitle tracks"));
+        addTopButton(top, ".Crop\n.Resize\n.Ratio", () -> info("Crop, resize and ratio"));
+        addTopButton(top, ".Merge\n.Join", () -> info("Merge / join"));
+        root.addView(top);
+
+        LinearLayout center = new LinearLayout(this);
+        center.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams centerParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.12f);
+        root.addView(center, centerParams);
+
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        center.addView(left, new LinearLayout.LayoutParams(dp(68),
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        addSideButton(left, "REST", this::restartVideo, 1f);
+        addSideButton(left, "Forward\nPlay", () -> seekBy(5000), 1f);
+        addSideButton(left, "Repeat\nA to B", () -> info("Repeat range is not set yet."), 1f);
+        addSideButton(left, "Back\nPlay", () -> seekBy(-5000), 1f);
+        addSideButton(left, "Next\nVideo", this::playNext, 1f);
+        addSideButton(left, "Next\nSlide", this::nextFrame, 1f);
+        addSideButton(left, "Cover\nFrame", () -> info("Cover frame"), 1f);
+        addSideButton(left, "Video\nInfo", this::showVideoInfo, 1f);
+
+        player = new VideoView(this);
+        player.setBackgroundColor(Color.rgb(12, 20, 34));
+        center.addView(player, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        player.setOnCompletionListener(mediaPlayer -> playNext());
+
+        LinearLayout right = new LinearLayout(this);
+        right.setOrientation(LinearLayout.VERTICAL);
+        center.addView(right, new LinearLayout.LayoutParams(dp(94),
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        addSideButton(right, "Play\nPause", this::togglePlay, 1.35f);
+        addSideButton(right, "Speed", () -> info("Playback speed control"), 1f);
+        addSideButton(right, "Delete\nOutside\nFrames", this::deleteOutsideFrames, 1f);
+        addSideButton(right, "Frame\nDelete", this::deleteSelectedFrames, 1f);
+
+        LinearLayout controls = row();
+        addControlButton(controls, ".Up\n.Between\n.Down", () -> info("Move selected frames"));
+        addControlButton(controls, "Search 🔎\nBy\nPhoto", () -> info("Search by photo"));
+        addControlButton(controls, ".Lines\nNumbers", () -> info("Line numbers"));
+        addControlButton(controls, "Time\nLines", () -> info("Timeline markers"));
+        addControlButton(controls, "Select\nAll", this::selectAllFrames);
+        addControlButton(controls, "Inverse\nSelected", this::inverseSelection);
+        addControlButton(controls, "Unselect\nAll", this::clearSelection);
+        addControlButton(controls, "All\nVideos", this::showAllVideos);
+        addControlButton(controls, "All\nView", this::showAllVideos);
+        root.addView(controls);
+
+        status = new TextView(this);
+        status.setText("Import videos to begin");
+        status.setTextColor(Color.WHITE);
+        status.setTextSize(10);
+        status.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        status.setPadding(dp(5), 0, dp(5), 0);
+        status.setBackgroundColor(Color.rgb(20, 34, 57));
+        root.addView(status, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(18)));
+
+        FrameLayout storyboardArea = new FrameLayout(this);
+        storyboardArea.setBackgroundColor(Color.rgb(9, 22, 44));
+        root.addView(storyboardArea, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.42f));
+
+        storyboardScroll = new ScrollView(this);
+        storyboardScroll.setFillViewport(false);
+        storyboardScroll.setVerticalScrollBarEnabled(true);
+        storyboardScroll.setScrollbarFadingEnabled(false);
+        storyboardScroll.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
+        storyboardArea.addView(storyboardScroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        storyboardGrid = new GridLayout(this);
+        storyboardGrid.setColumnCount(STORYBOARD_COLUMNS);
+        storyboardGrid.setAlignmentMode(GridLayout.ALIGN_BOUNDS);
+        storyboardGrid.setUseDefaultMargins(false);
+        storyboardScroll.addView(storyboardGrid);
+        rebuildStoryboard();
+    }
+
+    private void pickVideos() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.setType("video/*");
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        startActivityForResult(intent, PICK_VIDEOS);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != PICK_VIDEOS || resultCode != RESULT_OK || data == null) return;
+        videos.clear();
+        videoNames.clear();
+        if (data.getClipData() != null) {
+            for (int i = 0; i < data.getClipData().getItemCount(); i++) {
+                addVideo(data.getClipData().getItemAt(i).getUri());
+            }
+        } else if (data.getData() != null) {
+            addVideo(data.getData());
+        }
+        if (!videos.isEmpty()) {
+            currentVideo = 0;
+            totalFrames = INITIAL_FRAME_COUNT;
+            selectedFrames.clear();
+            playCurrent();
+            rebuildStoryboard();
+            updateStatus();
+        }
+    }
+
+    private void addVideo(Uri uri) {
+        try {
+            getContentResolver().takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (Exception ignored) { }
+        videos.add(uri);
+        videoNames.add(queryName(uri));
+    }
+
+    private String queryName(Uri uri) {
+        String name = uri.getLastPathSegment();
+        try (Cursor cursor = getContentResolver().query(uri, null, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (index >= 0) name = cursor.getString(index);
+            }
+        } catch (Exception ignored) { }
+        return name == null ? "Video" : name;
+    }
+      private void playCurrent() {
+        if (videos.isEmpty()) return;
+        player.setVideoURI(videos.get(currentVideo));
+        player.setOnPreparedListener(mediaPlayer -> {
+            mediaPlayer.setLooping(false);
+            player.start();
+            updateStatus();
+        });
+    }
+
+    private void togglePlay() {
+        if (videos.isEmpty()) {
+            pickVideos();
+        } else if (player.isPlaying()) {
+            player.pause();
+        } else {
+            if (player.getDuration() <= 0) playCurrent();
+            else player.start();
+        }
+        updateStatus();
+    }
+
+    private void playNext() {
+        if (videos.isEmpty()) return;
+        currentVideo = (currentVideo + 1) % videos.size();
+        playCurrent();
+        updateStatus();
+    }
+
+    private void restartVideo() {
+        if (!videos.isEmpty()) {
+            player.seekTo(0);
+            player.start();
+        }
+    }
+
+    private void seekBy(int milliseconds) {
+        if (!videos.isEmpty()) {
+            player.seekTo(Math.max(0, player.getCurrentPosition() + milliseconds));
+        }
+    }
+
+    private void updateStatus() {
+        if (status == null) return;
+        if (videos.isEmpty()) {
+            status.setText("Import videos to begin");
+        } else {
+            status.setText(String.format(Locale.US, "%d / %d  •  %s",
+                    currentVideo + 1, videos.size(), videoNames.get(currentVideo)));
+        }
+    }
+
+    private void info(String message) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+    }
+
+    private void showVideoInfo() {
+        if (videos.isEmpty()) info("No video loaded.");
+        else info(videoNames.get(currentVideo));
+    }
+
+    private void showAllVideos() {
+        if (videos.isEmpty()) return;
+        StringBuilder message = new StringBuilder();
+        for (int i = 0; i < videoNames.size(); i++) {
+            message.append(i + 1).append(". ").append(videoNames.get(i)).append("\n");
+        }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Videos")
+                .setMessage(message.toString())
+                .setPositiveButton("OK", null)
+                .show();
+    }
+
+    private void rebuildStoryboard() {
+        if (storyboardGrid == null) return;
+        storyboardGrid.removeAllViews();
+        storyboardGrid.setColumnCount(STORYBOARD_COLUMNS);
+
+        for (int index = 0; index < totalFrames; index++) {
+            final int frameIndex = index;
+            TextView tile = new TextView(this);
+            tile.setText("▶\n" + (index + 1));
+            tile.setTextSize(19);
+            tile.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            tile.setTextColor(Color.rgb(164, 190, 226));
+            tile.setGravity(Gravity.CENTER);
+            tile.setPadding(0, dp(4), 0, dp(2));
+            int background = selectedFrames.contains(index)
+                    ? Color.rgb(48, 76, 112) : Color.rgb(18, 39, 70);
+            tile.setBackground(shape(background, Color.rgb(66, 91, 128)));
+
+            GridLayout.LayoutParams params = new GridLayout.LayoutParams(
+                    GridLayout.spec(GridLayout.UNDEFINED, 1f),
+                    GridLayout.spec(GridLayout.UNDEFINED, 1f));
+            params.width = 0;
+            params.height = dp(79);
+            params.setMargins(dp(1), dp(1), dp(1), dp(1));
+            tile.setLayoutParams(params);
+
+            tile.setOnTouchListener((view, event) -> {
+                if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                    if (rangeStart < 0) rangeStart = frameIndex;
+                    return true;
+                }
+                if (event.getAction() == MotionEvent.ACTION_UP) {
+                    int end = frameIndex;
+                    int start = rangeStart;
+                    if (start >= 0 && start != end) {
+                        int low = Math.min(start, end);
+                        int high = Math.max(start, end);
+                        for (int i = low; i <= high; i++) selectedFrames.add(i);
+                    } else {
+                        if (selectedFrames.contains(frameIndex)) selectedFrames.remove(frameIndex);
+                        else selectedFrames.add(frameIndex);
+                    }
+                    rangeStart = -1;
+                    rebuildStoryboard();
+                    return true;
+                }
+                if (event.getAction() == MotionEvent.ACTION_CANCEL) {
+                    rangeStart = -1;
+                    return true;
+                }
+                return true;
+            });
+            storyboardGrid.addView(tile);
+        }
+    }
+
+    private void selectAllFrames() {
+        selectedFrames.clear();
+        for (int i = 0; i < totalFrames; i++) selectedFrames.add(i);
+        rebuildStoryboard();
+    }
+
+    private void inverseSelection() {
+        HashSet<Integer> inverse = new HashSet<>();
+        for (int i = 0; i < totalFrames; i++) {
+            if (!selectedFrames.contains(i)) inverse.add(i);
+        }
+        selectedFrames.clear();
+        selectedFrames.addAll(inverse);
+        rebuildStoryboard();
+    }
+
+    private void clearSelection() {
+        selectedFrames.clear();
+        rebuildStoryboard();
+    }
+
+    private void deleteSelectedFrames() {
+        if (selectedFrames.isEmpty()) {
+            info("Select frame(s) first.");
+            return;
+        }
+        info("Frame removal from the source video will be implemented in the editing stage.");
+    }
+
+    private void deleteOutsideFrames() {
+        if (selectedFrames.isEmpty()) {
+            info("Select the frame range to keep first.");
+            return;
+        }
+        info("Outside-frame removal will be implemented in the editing stage.");
+    }
+
+    private void nextFrame() {
+        int next = selectedFrames.isEmpty() ? 0 : selectedFrames.iterator().next() + 1;
+        if (next >= totalFrames) next = 0;
+        selectedFrames.clear();
+        selectedFrames.add(next);
+        rebuildStoryboard();
+        storyboardScroll.smoothScrollTo(0, Math.max(0, (next / STORYBOARD_COLUMNS) * dp(81)));
+    }
+          }
