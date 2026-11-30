@@ -4,6 +4,10 @@ import android.app.Activity;
 import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.graphics.Bitmap;
+import android.graphics.SurfaceTexture;
+import android.view.Surface;
+import android.media.MediaMetadataRetriever;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -19,7 +23,7 @@ import android.widget.GridLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import android.widget.VideoView;
+import android.widget.ImageView;
 import android.widget.Toast;
 import android.media.MediaPlayer;
 import android.os.Handler;
@@ -31,6 +35,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
     private static final int PICK_VIDEOS = 41;
@@ -50,7 +56,14 @@ public class MainActivity extends Activity {
     private Runnable subtitleTicker;
     private final HashSet<Integer> selectedFrames = new HashSet<>();
 
-    private VideoView player;
+    private MediaPlayer player;
+    private android.view.TextureView videoSurfaceView;
+    private Surface videoSurface;
+    private boolean surfaceAvailable = false;
+    private final ExecutorService thumbnailExecutor = Executors.newSingleThreadExecutor();
+    private final ArrayList<Bitmap> frameBitmaps = new ArrayList<>();
+    private final ArrayList<ImageView> storyboardImages = new ArrayList<>();
+    private int thumbnailGeneration = 0;
     private TextView status;
     private GridLayout storyboardGrid;
     private ScrollView storyboardScroll;
@@ -175,10 +188,36 @@ public class MainActivity extends Activity {
         FrameLayout playerFrame = new FrameLayout(this);
         center.addView(playerFrame, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-        player = new VideoView(this);
-        player.setBackgroundColor(Color.rgb(12, 20, 34));
-        playerFrame.addView(player, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        videoSurfaceView = new android.view.TextureView(this);
+        videoSurfaceView.setOpaque(true);
+        videoSurfaceView.setBackgroundColor(Color.BLACK);
+        videoSurfaceView.setSurfaceTextureListener(new android.view.TextureView.SurfaceTextureListener() {
+            @Override public void onSurfaceTextureAvailable(SurfaceTexture texture, int width, int height) {
+                surfaceAvailable = true;
+                if (videoSurface != null) videoSurface.release();
+                videoSurface = new Surface(texture);
+                if (!videos.isEmpty()) playCurrent();
+            }
+            @Override public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height) {
+                if (player != null) player.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT);
+            }
+            @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) {
+                surfaceAvailable = false;
+                if (player != null) {
+                    try { player.setSurface(null); } catch (Exception ignored) { }
+                }
+                if (videoSurface != null) {
+                    videoSurface.release();
+                    videoSurface = null;
+                }
+                return true;
+            }
+            @Override public void onSurfaceTextureUpdated(SurfaceTexture texture) { }
+        });
+        videoSurfaceView.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
+        playerFrame.setBackgroundColor(Color.BLACK);
+        playerFrame.addView(videoSurfaceView);
         subtitleView = new TextView(this);
         subtitleView.setTextColor(Color.WHITE);
         subtitleView.setTextSize(17);
@@ -189,7 +228,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         playerFrame.addView(subtitleView, subtitleParams);
-        player.setOnCompletionListener(mediaPlayer -> playNext());
+
 
         LinearLayout right = new LinearLayout(this);
         right.setOrientation(LinearLayout.VERTICAL);
@@ -257,8 +296,13 @@ public class MainActivity extends Activity {
         if (resultCode != RESULT_OK || data == null) return;
         Uri uri = data.getData();
         if (requestCode == PICK_VIDEOS) {
+            releaseVideoPlayer();
+            releaseAudio();
             videos.clear();
             videoNames.clear();
+            thumbnailGeneration++;
+            for (Bitmap bitmap : frameBitmaps) { if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle(); }
+            frameBitmaps.clear();
             if (data.getClipData() != null) {
                 for (int i = 0; i < data.getClipData().getItemCount(); i++) {
                     addVideo(data.getClipData().getItemAt(i).getUri());
@@ -270,6 +314,7 @@ public class MainActivity extends Activity {
                 selectedFrames.clear();
                 playCurrent();
                 rebuildStoryboard();
+                generateStoryboardFrames();
                 updateStatus();
             }
         } else if (requestCode == PICK_AUDIO) {
@@ -336,32 +381,55 @@ public class MainActivity extends Activity {
         return name == null ? "Video" : name;
     }
     
+    private void releaseVideoPlayer() {
+        if (player != null) {
+            try { player.setOnCompletionListener(null); } catch (Exception ignored) { }
+            try { player.stop(); } catch (Exception ignored) { }
+            try { player.reset(); } catch (Exception ignored) { }
+            try { player.release(); } catch (Exception ignored) { }
+            player = null;
+        }
+    }
+
     private void playCurrent() {
-        if (videos.isEmpty()) return;
+        if (videos.isEmpty() || !surfaceAvailable || videoSurface == null) return;
         releaseAudio();
+        releaseVideoPlayer();
         subtitleView.setText("");
-        player.setOnPreparedListener(mediaPlayer -> {
-            mediaPlayer.setLooping(false);
-            player.start();
-            startAudio();
-            startSubtitleTicker();
+        try {
+            player = new MediaPlayer();
+            player.setAudioStreamType(android.media.AudioManager.STREAM_MUSIC);
+            player.setSurface(videoSurface);
+            player.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT);
+            player.setOnPreparedListener(mediaPlayer -> {
+                mediaPlayer.setLooping(false);
+                mediaPlayer.start();
+                startAudio();
+                startSubtitleTicker();
+                updateStatus();
+            });
+            player.setOnCompletionListener(mediaPlayer -> playNext());
+            player.setOnErrorListener((mp, what, extra) -> {
+                info("This video format or codec is not supported by this device.");
+                return true;
+            });
+            player.setDataSource(this, videos.get(currentVideo));
+            player.prepareAsync();
             updateStatus();
-        });
-        player.setOnErrorListener((mp, what, extra) -> {
-            info("This video format or codec is not supported by this device.");
-            return true;
-        });
-        player.setVideoURI(videos.get(currentVideo));
+        } catch (Exception e) {
+            releaseVideoPlayer();
+            info("Could not open this video.");
+        }
     }
 
     private void togglePlay() {
         if (videos.isEmpty()) {
             pickVideos();
-        } else if (player.isPlaying()) {
+        } else if (player != null && player.isPlaying()) {
             player.pause();
             if (audioPlayer != null && audioPlayer.isPlaying()) audioPlayer.pause();
         } else {
-            if (player.getDuration() <= 0) playCurrent();
+            if (player == null || player.getDuration() <= 0) playCurrent();
             else {
                 player.start();
                 if (audioPlayer != null) {
@@ -376,6 +444,8 @@ public class MainActivity extends Activity {
         if (videos.isEmpty()) return;
         currentVideo = (currentVideo + 1) % videos.size();
         playCurrent();
+        rebuildStoryboard();
+        generateStoryboardFrames();
         updateStatus();
     }
 
@@ -386,8 +456,10 @@ public class MainActivity extends Activity {
             audioPlayer = new MediaPlayer();
             audioPlayer.setDataSource(this, audioUri);
             audioPlayer.setOnPreparedListener(mp -> {
+                
                 if (player != null) {
-                    try { mp.seekTo(player.getCurrentPosition()); } catch (Exception ignored) { }
+                    try { mp.seekTo(player.getCurrentPosition()); }
+          catch (Exception ignored) { }
                     if (player.isPlaying()) mp.start();
                 }
             });
@@ -542,27 +614,59 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         if (subtitleTicker != null) subtitleHandler.removeCallbacks(subtitleTicker);
         releaseAudio();
-        if (player != null) player.stopPlayback();
+        releaseVideoPlayer();
+        if (videoSurface != null) { videoSurface.release(); videoSurface = null; }
+        thumbnailExecutor.shutdownNow();
         super.onDestroy();
     }
 
     private void rebuildStoryboard() {
         if (storyboardGrid == null) return;
         storyboardGrid.removeAllViews();
+        storyboardImages.clear();
         storyboardGrid.setColumnCount(STORYBOARD_COLUMNS);
 
         for (int index = 0; index < totalFrames; index++) {
             final int frameIndex = index;
-            TextView tile = new TextView(this);
-            tile.setText("▶\n" + (index + 1));
-            tile.setTextSize(19);
-            tile.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-            tile.setTextColor(Color.rgb(164, 190, 226));
-            tile.setGravity(Gravity.CENTER);
-            tile.setPadding(0, dp(4), 0, dp(2));
-            int background = selectedFrames.contains(index)
-                    ? Color.rgb(48, 76, 112) : Color.rgb(18, 39, 70);
-            tile.setBackground(shape(background, Color.rgb(66, 91, 128)));
+            FrameLayout tile = new FrameLayout(this);
+            tile.setBackground(shape(selectedFrames.contains(index)
+                    ? Color.rgb(48, 76, 112) : Color.rgb(18, 39, 70),
+                    Color.rgb(66, 91, 128)));
+
+            ImageView image = new ImageView(this);
+            image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            image.setBackgroundColor(Color.rgb(18, 39, 70));
+            FrameLayout.LayoutParams imageParams = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            tile.addView(image, imageParams);
+            storyboardImages.add(image);
+
+            TextView placeholder = new TextView(this);
+            placeholder.setText("▶");
+            placeholder.setTextSize(28);
+            placeholder.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            placeholder.setTextColor(Color.rgb(164, 190, 226));
+            placeholder.setGravity(Gravity.CENTER);
+            tile.addView(placeholder, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            image.setTag(placeholder);
+
+            TextView number = new TextView(this);
+            number.setText(String.valueOf(index + 1));
+            number.setTextSize(9);
+            number.setTextColor(Color.WHITE);
+            number.setGravity(Gravity.BOTTOM | Gravity.LEFT);
+            number.setPadding(dp(2), 0, 0, dp(1));
+            FrameLayout.LayoutParams numberParams = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM | Gravity.LEFT);
+            tile.addView(number, numberParams);
+
+            Bitmap existing = index < frameBitmaps.size() ? frameBitmaps.get(index) : null;
+            if (existing != null) {
+                image.setImageBitmap(existing);
+                placeholder.setVisibility(View.GONE);
+            }
 
             GridLayout.LayoutParams params = new GridLayout.LayoutParams(
                     GridLayout.spec(GridLayout.UNDEFINED, 1f),
@@ -600,6 +704,77 @@ public class MainActivity extends Activity {
             });
             storyboardGrid.addView(tile);
         }
+    }
+
+    private void generateStoryboardFrames() {
+        if (videos.isEmpty()) return;
+        final int generation = ++thumbnailGeneration;
+        final Uri source = videos.get(currentVideo);
+        final int count = totalFrames;
+        thumbnailExecutor.execute(() -> {
+            MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+            ArrayList<Bitmap> generated = new ArrayList<>();
+            try {
+                retriever.setDataSource(this, source);
+                String durationValue = retriever.extractMetadata(
+                        MediaMetadataRetriever.METADATA_KEY_DURATION);
+                long durationMs = durationValue == null ? 0 : Long.parseLong(durationValue);
+                if (durationMs <= 0) durationMs = 1;
+                for (int i = 0; i < count; i++) {
+                    long timeUs = count <= 1 ? 0
+                            : (durationMs * 1000L * i) / count;
+                    Bitmap frame = null;
+                    try {
+                        if (android.os.Build.VERSION.SDK_INT >= 27) {
+                            frame = retriever.getScaledFrameAtTime(timeUs,
+                                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                                    dp(145), dp(76));
+                        } else {
+                            Bitmap raw = retriever.getFrameAtTime(timeUs,
+                                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                            if (raw != null) {
+                                float scale = Math.min((float) dp(145) / raw.getWidth(),
+                                        (float) dp(76) / raw.getHeight());
+                                frame = Bitmap.createScaledBitmap(raw,
+                                        Math.max(1, (int) (raw.getWidth() * scale)),
+                                        Math.max(1, (int) (raw.getHeight() * scale)), true);
+                                if (frame != raw) raw.recycle();
+                            }
+                        }
+                    } catch (Exception ignored) { }
+                    generated.add(frame);
+                    final int frameIndex = i;
+                    final Bitmap result = frame;
+                    runOnUiThread(() -> {
+                        if (generation != thumbnailGeneration || isFinishing()) return;
+                        if (result != null && frameIndex < storyboardImages.size()) {
+                            ImageView target = storyboardImages.get(frameIndex);
+                            target.setImageBitmap(result);
+                            Object tag = target.getTag();
+                            if (tag instanceof View) ((View) tag).setVisibility(View.GONE);
+                        }
+                    });
+                }
+            } catch (Exception ignored) {
+                runOnUiThread(() -> {
+                    if (generation == thumbnailGeneration)
+                        info("Could not extract storyboard frames from this video.");
+                });
+            } finally {
+                try { retriever.release(); } catch (Exception ignored) { }
+            }
+            runOnUiThread(() -> {
+                if (generation != thumbnailGeneration || isFinishing()) {
+                    for (Bitmap bitmap : generated) if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
+                    return;
+                }
+                for (Bitmap bitmap : frameBitmaps) {
+                    if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
+                }
+                frameBitmaps.clear();
+                frameBitmaps.addAll(generated);
+            });
+        });
     }
 
     private void selectAllFrames() {
@@ -649,3 +824,4 @@ public class MainActivity extends Activity {
     }
             }
                                                         
+Fttf           
