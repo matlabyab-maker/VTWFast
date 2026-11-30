@@ -456,10 +456,9 @@ public class MainActivity extends Activity {
             audioPlayer = new MediaPlayer();
             audioPlayer.setDataSource(this, audioUri);
             audioPlayer.setOnPreparedListener(mp -> {
-                
                 if (player != null) {
                     try { mp.seekTo(player.getCurrentPosition()); }
-          catch (Exception ignored) { }
+                     catch (Exception ignored) { }
                     if (player.isPlaying()) mp.start();
                 }
             });
@@ -822,6 +821,6 @@ public class MainActivity extends Activity {
         rebuildStoryboard();
         storyboardScroll.smoothScrollTo(0, Math.max(0, (next / STORYBOARD_COLUMNS) * dp(81)));
     }
-            }
-                                                        
-Fttf           
+                }
+                                                
+                    
